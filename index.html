@@ -2075,37 +2075,85 @@ function showFinal(){
 }
 
 /* ============ SNS SHARE ============ */
-function buildShareText(){
-  if(!S) return "";
+/* Xの重み付き文字数（日本語など全角=2、半角=1、URL=23として数える） */
+function shareWeight(text){
+  var total=0;
+  var parts=String(text).split(/(https?:\/\/[^\s]+)/);
+  for(var i=0;i<parts.length;i++){
+    var p=parts[i];
+    if(/^https?:\/\//.test(p)){ total+=23; continue; }
+    for(var j=0;j<p.length;j++){
+      var cp=p.codePointAt(j);
+      if(cp>0xFFFF) j++;
+      total+=((cp<=0x10FF)||(cp>=0x2000&&cp<=0x200D)||(cp>=0x2010&&cp<=0x201F)||(cp>=0x2032&&cp<=0x2037))?1:2;
+    }
+  }
+  return total;
+}
+/* 共有文の組み立て。o は短縮オプション（通常は現行どおりの全文） */
+function composeShareText(o){
   var rank=S.finalRank||$("fRank").textContent||"D";
   var rankWord=S.finalRankWord||"";
+  if(o.rankShort){
+    var ci=rankWord.lastIndexOf("、");
+    if(ci>=0) rankWord=rankWord.slice(ci+1);
+  }
   var lines=[];
   lines.push("【サッカー選手人生シミュレーション】結果はランク"+rank+"！");
-  var who=S.country.f+" "+S.country.n+"出身「"+S.name+"」"+(S.position?"（"+S.position.id+"）":"");
+  var who=S.country.f+" "+S.country.n+"出身「"+S.name+"」"+(S.position&&!o.noPos?"（"+S.position.id+"）":"");
   lines.push(who+"の人生："+rankWord);
   /* キャリアの要点 */
   var bits=[];
+  function addBit(key,text){ if(!o.drop||o.drop.indexOf(key)<0) bits.push(text); }
   if(S.isPro){
-    bits.push("通算"+fmt(S.apps)+"試合 "+fmt(S.goals)+"ゴール");
-    if(S.titles>0){ var twl=S.titlesWon||[]; if(twl.length){ var tnames=twl.map(function(x){return x.name;}); bits.push("獲得タイトル："+tnames.slice(0,3).join("、")+(S.titles>3?" ほか"+(S.titles-3)+"回":"")); } else bits.push("タイトル"+S.titles+"回"); }
+    addBit("stats","通算"+fmt(S.apps)+"試合 "+fmt(S.goals)+"ゴール");
+    if(S.titles>0){ var twl=S.titlesWon||[]; if(twl.length&&o.titles>0){ var tnames=twl.map(function(x){return x.name;}); addBit("titles","獲得タイトル："+tnames.slice(0,o.titles).join("、")+(S.titles>o.titles?" ほか"+(S.titles-o.titles)+"回":"")); } else addBit("titles","タイトル"+S.titles+"回"); }
     var lastClub=S.clubs&&S.clubs.length? S.clubs[S.clubs.length-1] : S.club;
-    if(lastClub&&lastClub!=="―") bits.push("最終所属 "+lastClub);
-    if(S.clubs&&S.clubs.length>1) bits.push(S.clubs.length+"クラブを渡り歩いた");
+    if(lastClub&&lastClub!=="―") addBit("lastClub","最終所属 "+lastClub);
+    if(S.clubs&&S.clubs.length>1) addBit("clubs",S.clubs.length+"クラブを渡り歩いた");
   } else if(S.peak&&S.peak!=="―"){
-    bits.push("到達点は"+S.peak);
+    addBit("peak","到達点は"+S.peak);
   }
-  if(S.caps>0) bits.push(S.country.n+"代表 "+S.caps+"キャップ");
-  if(S.wcPlayed>0) bits.push("W杯 "+S.wcPlayed+"回出場"+(S.wcWin?"・優勝！":""));
-  else if(S.wcWin) bits.push("W杯優勝！");
-  if(S.highlights&&S.highlights.length){
-    var hl=S.highlights.slice(-2).join(" → ");
-    bits.push(hl);
+  if(S.caps>0) addBit("caps",S.country.n+"代表 "+S.caps+"キャップ");
+  if(S.wcPlayed>0) addBit("wc","W杯 "+S.wcPlayed+"回出場"+(S.wcWin?"・優勝！":""));
+  else if(S.wcWin) addBit("wc","W杯優勝！");
+  if(S.highlights&&S.highlights.length&&o.hl>0){
+    addBit("hl",S.highlights.slice(-o.hl).join(" → "));
   }
   if(bits.length) lines.push(bits.join(" ／ "));
-  if(S.age) lines.push("現役・挑戦は"+S.age+"歳まで"+(S.after?"、その後は"+S.after:""));
+  if(S.age&&!o.noLine4) lines.push("現役・挑戦は"+S.age+"歳まで"+(S.after&&o.after?"、その後は"+S.after:""));
   lines.push(GAME_HASHTAGS);
   lines.push(GAME_URL);
   return lines.join("\n");
+}
+function buildShareText(){
+  if(!S) return "";
+  var o={hl:2,titles:3,after:true,rankShort:false,noPos:false,noLine4:false,drop:[]};
+  var text=composeShareText(o);
+  if(shareWeight(text)<=280) return text;
+  /* Xの上限（重み付き280）を超える場合のみ、段階的に短縮する */
+  var steps=[
+    function(){ o.hl=1; },        /* ハイライト 2件→1件 */
+    function(){ o.hl=0; },        /* ハイライト削除 */
+    function(){ o.titles=1; },    /* 獲得タイトル 3件→1件 */
+    function(){ o.titles=0; },    /* 「タイトルN回」表記に */
+    function(){ o.after=false; }, /* 引退後文（その後は〜）を省略 */
+    function(){ o.rankShort=true; }, /* ランク説明文を短縮形に */
+    /* ここまでで収まらない場合の保険：要点を優先度の低い順に落とす */
+    function(){ o.drop.push("clubs"); },
+    function(){ o.drop.push("lastClub"); },
+    function(){ o.drop.push("caps"); },
+    function(){ o.drop.push("wc"); },
+    function(){ o.drop.push("titles"); },
+    function(){ o.noLine4=true; },
+    function(){ o.noPos=true; }
+  ];
+  for(var i=0;i<steps.length;i++){
+    steps[i]();
+    text=composeShareText(o);
+    if(shareWeight(text)<=280) return text;
+  }
+  return text;
 }
 function buildShareBody(){
   var full=buildShareText();
