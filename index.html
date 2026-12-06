@@ -1279,7 +1279,7 @@ function choiceTrialPro(){
   function makeOpt(label,hint,req,clubName,detail,mult,level){
     return {label:label,hint:hint,apply:function(){
       if(evalGate("プロ・トライアウト ― "+clubName, score(), req, detail+"。リーグのレベルが高いほど即戦力としての水準が問われる")){
-        makePro(clubName,mult); S.leagueDetail=detail; if(level>=8){ S.topLeague=true; S.everTopLeague=true; S.stage=Math.max(S.stage,5); S.peak="トップリーグ"; }
+        makePro(clubName,mult); S.leagueDetail=detail; enforceJLeagueMin(); if(level>=8){ S.topLeague=true; S.everTopLeague=true; S.stage=Math.max(S.stage,5); S.peak="トップリーグ"; }
         addLog(S.age,"トライアウト合格！ プロ契約",clubName+"（"+detail+"）との契約を勝ち取った。まずは母国の舞台でプロ生活が始まる。ここで実績を作れば、後の移籍市場で海外への道も開ける。","good key");
       } else { bumpFail("pro"); addLog(S.age,"トライアウト不合格 ― "+clubName,"契約には届かなかった。ここから先は自動では決まらない。どう動くかは、自分で選ぶ。","bad"); choiceAfterProFail(false); }
     }};
@@ -1325,16 +1325,43 @@ function currentLeagueInfo(){
 /* 一度でもトップリーグ（レベル8以上）に届いたか。終盤に下部へ移っても到達点は消えない */
 function everTop(){ return !!(S && (S.everTopLeague || S.topLeague || S.peak==="トップリーグ")); }
 /* リーグのレベルと本人の才能から、その舞台の標準的な年俸（万円）を出す。移籍時は元の年俸の倍率ではなく、この水準で決める */
-function salaryForLevel(level){
+/* Jリーグの最低年俸（基本報酬の下限、万円）: 2026/27シーズンから施行の実在制度。J1=480万円／J2=360万円／J3=240万円。
+   対象は男子のJ1・J2・J3のみ。JFL・地域リーグ、他国のリーグ、女子リーグには適用しない */
+function jLeagueMinSalary(country,league){
+  if(!S || S.sex==="女") return 0;
+  if(country!=="日本") return 0;
+  if(league==="J1リーグ") return 480;
+  if(league==="J2リーグ") return 360;
+  if(league==="J3リーグ") return 240;
+  return 0;
+}
+/* 現在の所属（leagueDetailに記録された国／リーグ）に対するJリーグ最低年俸。所属が特定できない表示のときは0（適用しない） */
+function currentJLeagueMin(){
+  if(!S) return 0;
+  var m=/^(.*?)／(.+?)（/.exec(S.leagueDetail||"");
+  if(!m) return 0;
+  return jLeagueMinSalary(m[1],m[2]);
+}
+/* 現在の所属がJ1・J2・J3なら、年俸が最低年俸を下回らないよう切り上げる */
+function enforceJLeagueMin(){
+  if(!S) return;
+  var f=currentJLeagueMin();
+  if(f>0 && S.salary>0 && S.salary<f) S.salary=f;
+}
+function salaryForLevel(level,country,league){
   var t=S? S.talent : 60;
   var base = level>=10? rnd(15000,38000) : level>=9? rnd(8000,20000) : level>=8? rnd(4000,11000) : level>=7? rnd(900,3800) : level>=6? rnd(450,1500) : level>=5? rnd(250,800) : rnd(90,420);
-  return Math.round(base * clamp(t/70, .55, 1.6) * wSalMul(level));
+  var v=Math.round(base * clamp(t/70, .55, 1.6) * wSalMul(level));
+  var jm=jLeagueMinSalary(country,league);
+  return jm>0? Math.max(v,jm) : v;
 }
-/* そのリーグで主力なら下回らない年俸の下限（万円）。トップリーグで数百万円のまま、を防ぐ */
-function salaryFloorForLevel(level){
+/* そのリーグで主力なら下回らない年俸の下限（万円）。トップリーグで数百万円のまま、を防ぐ。J1・J2・J3では実在の最低年俸が優先される */
+function salaryFloorForLevel(level,country,league){
   var t=S? S.talent : 60;
   var base = level>=10? 8000 : level>=9? 5000 : level>=8? 2500 : level>=7? 600 : level>=6? 300 : level>=5? 150 : 50;
-  return Math.round(base * clamp(t/70, .6, 1.3) * wSalMul(level));
+  var v=Math.round(base * clamp(t/70, .6, 1.3) * wSalMul(level));
+  var jm=jLeagueMinSalary(country,league);
+  return jm>0? Math.max(v,jm) : v;
 }
 function fmtSalary(v){
   if(!v || v<=0) return "―";
@@ -1403,6 +1430,7 @@ function addTitle(name){
 function recordSeason(rec){
   if(!S.seasonLog) S.seasonLog=[];
   if(rec.salary==null) rec.salary=Math.round(S.salary||0); /* そのシーズンの年俸も一緒に記録する */
+  var rjm=currentJLeagueMin(); if(rjm>0 && rec.salary>0 && rec.salary<rjm) rec.salary=rjm; /* J1・J2・J3所属シーズンの記録年俸は最低年俸を下回らない */
   for(var i=0;i<S.seasonLog.length;i++){
     if(S.seasonLog[i].age===rec.age){
       /* 同じ年齢のシーズンが二重に記録されるのを防ぐ（引退の選択がシーズン後に重なった場合など） */
@@ -1431,6 +1459,7 @@ function simSeasonLine(appsAdd){
 /* その年に試合に出るだけの簡易シーズン（残留・現役続行など、選択で1年が進む場面用） */
 function playLightSeason(note){
   if(seasonRecordedFor(S.age)) return; /* その年齢のシーズンが既に記録済みなら、二度目のシーズンは作らない */
+  enforceJLeagueMin();
   var af=ageFactor(S.age); if(S.age>=38 && currentLeagueLevel()<=6) af=Math.min(0.85, af*1.3);
   var ap=Math.round(clamp((S.talent-45)*0.7 + rnd(8,20), 3, 38) * af);
   S.apps+=ap;
@@ -1447,9 +1476,9 @@ function choiceAfterTransferFail(destClubName,prevClub){
   askChoice("新天地で定着できなかった ― 次をどうする？",
     destClubName+" でポジションを掴めなかった。このままベンチで過ごすか、試合に出られる場所へ動くか、自分で決める。",
     [
-      {label:"レンタル移籍："+loanEntry.country+"／"+loanEntry.league+"（"+loanEntry.division+"・レベル"+loanEntry.level+"）／"+loanClub,hint:"公式戦出場+16／注目度+8／メンタル+3。格下でも試合に出て評価を取り戻す",apply:function(){S.apps+=16;bumpSeason(16,0,0," → レンタル："+loanClub);S.scout=clamp(S.scout+8,0,100);S.ment=clamp(S.ment+3,0,100);S.onLoan=true;S.loanReturnClub=destClubName;S.club=loanClub;S.leagueDetail=leagueLabel(loanEntry.country,loanEntry.league,loanEntry.division,loanEntry.level)+"（レンタル）";addLog(S.age,"レンタルで出直す",loanClub+"（"+leagueLabel(loanEntry.country,loanEntry.league,loanEntry.division,loanEntry.level)+"）へのレンタルを選んだ。ベンチで腐るより、ピッチで証明する方が自分らしい。");}},
+      {label:"レンタル移籍："+loanEntry.country+"／"+loanEntry.league+"（"+loanEntry.division+"・レベル"+loanEntry.level+"）／"+loanClub,hint:"公式戦出場+16／注目度+8／メンタル+3。格下でも試合に出て評価を取り戻す",apply:function(){S.apps+=16;bumpSeason(16,0,0," → レンタル："+loanClub);S.scout=clamp(S.scout+8,0,100);S.ment=clamp(S.ment+3,0,100);S.onLoan=true;S.loanReturnClub=destClubName;S.club=loanClub;S.leagueDetail=leagueLabel(loanEntry.country,loanEntry.league,loanEntry.division,loanEntry.level)+"（レンタル）";enforceJLeagueMin();addLog(S.age,"レンタルで出直す",loanClub+"（"+leagueLabel(loanEntry.country,loanEntry.league,loanEntry.division,loanEntry.level)+"）へのレンタルを選んだ。ベンチで腐るより、ピッチで証明する方が自分らしい。");}},
       {label:"そのまま残って、ポジション争いに粘る",hint:"メンタル+7／技術+4。定着は厳しいが、残れば評価は覆せる",apply:function(){S.ment=clamp(S.ment+7,0,100);S.tech=clamp(S.tech+4,0,100);addLog(S.age,"残留して勝負する","簡単には諦めない。練習からアピールし続け、監督の評価を覆すと決めた。");}},
-      {label:"完全移籍で出直す："+lowerEntry.country+"／"+lowerEntry.league+"（"+lowerEntry.division+"・レベル"+lowerEntry.level+"）／"+lowerClub,hint:"公式戦出場+18／注目度+5。舞台を下げて主力として出直す",apply:function(){S.apps+=18;bumpSeason(18,0,0);S.scout=clamp(S.scout+5,0,100);S.club=lowerClub;S.leagueDetail=leagueLabel(lowerEntry.country,lowerEntry.league,lowerEntry.division,lowerEntry.level);S.topLeague=false;S.salary*=0.85;addLog(S.age,"完全移籍で出直す",lowerClub+" への完全移籍を決めた。レベルを下げても、試合に出続けることがキャリアを救う。");}},
+      {label:"完全移籍で出直す："+lowerEntry.country+"／"+lowerEntry.league+"（"+lowerEntry.division+"・レベル"+lowerEntry.level+"）／"+lowerClub,hint:"公式戦出場+18／注目度+5。舞台を下げて主力として出直す",apply:function(){S.apps+=18;bumpSeason(18,0,0);S.scout=clamp(S.scout+5,0,100);S.club=lowerClub;S.leagueDetail=leagueLabel(lowerEntry.country,lowerEntry.league,lowerEntry.division,lowerEntry.level);S.topLeague=false;S.salary*=0.85;enforceJLeagueMin();addLog(S.age,"完全移籍で出直す",lowerClub+" への完全移籍を決めた。レベルを下げても、試合に出続けることがキャリアを救う。");}},
       {label:"古巣への復帰を交渉する（"+prevClub+"）",hint:"公式戦出場+10。慣れた環境で主力に戻る",apply:function(){S.club=prevClub;S.apps+=10;bumpSeason(10,0,0);S.salary*=0.8;S.leagueDetail="古巣へ復帰";addLog(S.age,"古巣へ復帰",prevClub+" への復帰が決まった。サポーターの温かい歓迎の中、再び主力としてピッチに立つ。");}}
     ],"fail");
 }
@@ -1460,10 +1489,10 @@ function choicePlayingTime(){
   askChoice("出場機会が減っている ― どうする？",
     "今季はベンチを温める時間が長かった。出場機会を求める移籍は、格上ではなく同格〜格下で主力になるのが現実的な道だ。このまま粘るか、動くか。",
     [
-      {label:"レンタル移籍で出場機会を取りに行く："+loanEntry.country+"／"+loanEntry.league+"（"+loanEntry.division+"・レベル"+loanEntry.level+"）／"+loanClub,hint:"公式戦出場+16／注目度+8／メンタル+3。期限付きで試合に出て、戻る場所も残す",apply:function(){S.apps+=16;bumpSeason(16,0,0," → レンタル："+loanClub);S.scout=clamp(S.scout+8,0,100);S.ment=clamp(S.ment+3,0,100);S.onLoan=true;S.loanReturnClub=S.club;S.club=loanClub;S.leagueDetail=leagueLabel(loanEntry.country,loanEntry.league,loanEntry.division,loanEntry.level)+"（レンタル）";S.lowAppsStreak=0;addLog(S.age,"レンタル移籍を決断",loanClub+" へのレンタルで試合に出続ける道を選んだ。出場こそが、選手の価値を保つ。");}},
-      {label:"完全移籍で出場機会を求める："+moveEntry.country+"／"+moveEntry.league+"（"+moveEntry.division+"・レベル"+moveEntry.level+"）／"+moveClub,hint:"公式戦出場+18／注目度+5／メンタル+3。環境を変えて主力の座を狙う",apply:function(){S.apps+=18;bumpSeason(18,0,0);S.scout=clamp(S.scout+5,0,100);S.ment=clamp(S.ment+3,0,100);S.club=moveClub;S.clubs.push(moveClub);S.leagueDetail=leagueLabel(moveEntry.country,moveEntry.league,moveEntry.division,moveEntry.level);S.topLeague=moveEntry.level>=8;if(moveEntry.level>=8)S.everTopLeague=true;S.salary*=0.9;S.lowAppsStreak=0;addLog(S.age,"出場機会を求めて移籍",moveClub+" への移籍を決めた。ベンチの選手から、ピッチの主役に戻るための移籍だ。");}},
+      {label:"レンタル移籍で出場機会を取りに行く："+loanEntry.country+"／"+loanEntry.league+"（"+loanEntry.division+"・レベル"+loanEntry.level+"）／"+loanClub,hint:"公式戦出場+16／注目度+8／メンタル+3。期限付きで試合に出て、戻る場所も残す",apply:function(){S.apps+=16;bumpSeason(16,0,0," → レンタル："+loanClub);S.scout=clamp(S.scout+8,0,100);S.ment=clamp(S.ment+3,0,100);S.onLoan=true;S.loanReturnClub=S.club;S.club=loanClub;S.leagueDetail=leagueLabel(loanEntry.country,loanEntry.league,loanEntry.division,loanEntry.level)+"（レンタル）";enforceJLeagueMin();S.lowAppsStreak=0;addLog(S.age,"レンタル移籍を決断",loanClub+" へのレンタルで試合に出続ける道を選んだ。出場こそが、選手の価値を保つ。");}},
+      {label:"完全移籍で出場機会を求める："+moveEntry.country+"／"+moveEntry.league+"（"+moveEntry.division+"・レベル"+moveEntry.level+"）／"+moveClub,hint:"公式戦出場+18／注目度+5／メンタル+3。環境を変えて主力の座を狙う",apply:function(){S.apps+=18;bumpSeason(18,0,0);S.scout=clamp(S.scout+5,0,100);S.ment=clamp(S.ment+3,0,100);S.club=moveClub;S.clubs.push(moveClub);S.leagueDetail=leagueLabel(moveEntry.country,moveEntry.league,moveEntry.division,moveEntry.level);S.topLeague=moveEntry.level>=8;if(moveEntry.level>=8)S.everTopLeague=true;S.salary*=0.9;enforceJLeagueMin();S.lowAppsStreak=0;addLog(S.age,"出場機会を求めて移籍",moveClub+" への移籍を決めた。ベンチの選手から、ピッチの主役に戻るための移籍だ。");}},
       {label:"そのまま残って粘り、評価を覆す",hint:"メンタル+7／技術+4。出場は保証されないが、残る覚悟が力になる",apply:function(){S.ment=clamp(S.ment+7,0,100);S.tech=clamp(S.tech+4,0,100);S.lowAppsStreak=0;addLog(S.age,"残留して粘る","移籍はしないと決めた。練習で監督の評価を覆し、ここでレギュラーを奪い返す。");}},
-      {label:"国内リーグのクラブへ戻って出直す",hint:"公式戦出場+10。慣れた環境で出場を重ね直す",apply:function(){var dc=domesticPicks(S.country,0,1)[0];S.apps+=10;bumpSeason(10,0,0);S.club=dc;S.leagueDetail=leagueLabel(S.country.n,leagueOf(S.country),"1部",effLeague(S.country));S.topLeague=false;S.salary*=0.8;S.lowAppsStreak=0;addLog(S.age,"国内へ戻る",dc+"（"+leagueOf(S.country)+"）へ移籍した。慣れた舞台で、もう一度積み上げ直す。");}}
+      {label:"国内リーグのクラブへ戻って出直す",hint:"公式戦出場+10。慣れた環境で出場を重ね直す",apply:function(){var dc=domesticPicks(S.country,0,1)[0];S.apps+=10;bumpSeason(10,0,0);S.club=dc;S.leagueDetail=leagueLabel(S.country.n,leagueOf(S.country),"1部",effLeague(S.country));S.topLeague=false;S.salary*=0.8;enforceJLeagueMin();S.lowAppsStreak=0;addLog(S.age,"国内へ戻る",dc+"（"+leagueOf(S.country)+"）へ移籍した。慣れた舞台で、もう一度積み上げ直す。");}}
     ],"fail");
 }
 function makeTransferOption(entry,req,salaryMult){
@@ -1475,12 +1504,12 @@ function makeTransferOption(entry,req,salaryMult){
       var score=S.talent*0.45 + S.tech*0.3 + S.ment*0.15 + S.scout*0.1;
       if(evalGate("移籍先での定着審査 ― "+clubName, score, req, leagueLabel(entry.country,entry.league,entry.division,entry.level)+"。レベルが高いリーグほど定着の水準は上がり、出場機会は減る")){
         var appsAdd=entry.level>=9?8:entry.level>=8?12:entry.level>=7?16:20;
-        S.club=clubName; S.clubs.push(clubName); S.leagueDetail=leagueLabel(entry.country,entry.league,entry.division,entry.level); S.salary=Math.max(Math.round(S.salary*salaryMult), salaryForLevel(entry.level)); S.apps+=appsAdd; S.earnings+=S.salary; S.scout=clamp(S.scout+(entry.level>=9?10:entry.level>=7?6:3),0,100);
+        S.club=clubName; S.clubs.push(clubName); S.leagueDetail=leagueLabel(entry.country,entry.league,entry.division,entry.level); S.salary=Math.max(Math.round(S.salary*salaryMult), salaryForLevel(entry.level,entry.country,entry.league)); S.apps+=appsAdd; S.earnings+=S.salary; S.scout=clamp(S.scout+(entry.level>=9?10:entry.level>=7?6:3),0,100);
         var slOk=simSeasonLine(appsAdd); recordSeason({age:S.age, club:clubName, apps:appsAdd, goals:slOk.goals, assists:slOk.assists, caps:0, title:"", note:""});
         if(entry.level>=8){ S.topLeague=true; S.everTopLeague=true; S.stage=Math.max(S.stage,5); S.peak="トップリーグ"; }
         addLog(S.age,"移籍で定着！ "+clubName,clubName+"（"+leagueLabel(entry.country,entry.league,entry.division,entry.level)+"）でポジションを掴んだ。出場 "+appsAdd+" 試合を積み、キャリアの舞台が変わった。","good key"); S.highlights.push(S.age+"歳で"+clubName+"へ移籍し定着");
       } else {
-        S.apps+=4; S.salary=Math.max(Math.round(S.salary*1.3), Math.round(salaryForLevel(entry.level)*0.8)); S.earnings+=S.salary; var slNg=simSeasonLine(4); recordSeason({age:S.age, club:clubName, apps:4, goals:slNg.goals, assists:slNg.assists, caps:0, title:"", note:"定着できず"});
+        S.apps+=4; S.salary=Math.max(Math.round(S.salary*1.3), Math.round(salaryForLevel(entry.level,entry.country,entry.league)*0.8), jLeagueMinSalary(entry.country,entry.league)); S.earnings+=S.salary; var slNg=simSeasonLine(4); recordSeason({age:S.age, club:clubName, apps:4, goals:slNg.goals, assists:slNg.assists, caps:0, title:"", note:"定着できず"});
         S.club=clubName; S.clubs.push(clubName); S.leagueDetail=leagueLabel(entry.country,entry.league,entry.division,entry.level);
         if(entry.level>=8){ S.topLeague=true; S.everTopLeague=true; }
         addLog(S.age,"移籍は不発 ― "+clubName,clubName+" では出場機会に恵まれず、ベンチを温める日々が続いた。このまま埋もれるか、動くかは自分次第だ。","bad");
@@ -1516,7 +1545,7 @@ function choiceRetirement(){
     [
       {label:"現役を続ける（あと数年は戦う）",hint:"メンタル+5／体力-4。次に引退を考えるのは3年後",apply:function(){S.ment=clamp(S.ment+5,0,100);S.phys=clamp(S.phys-4,0,100);S.retireDeferredUntil=age+3;S.finalSeason=false;playLightSeason("");addLog(age,"現役続行を決意","まだ終われない。体の衰えと付き合いながら、あと数年はピッチに立つと決めた。");}},
       {label:"ラストシーズンを宣言して、来季で引退する",hint:"注目度+10／メンタル+6。次のシーズンを最後に引退する",apply:function(){S.scout=clamp(S.scout+10,0,100);S.ment=clamp(S.ment+6,0,100);S.finalSeason=true;S.finalSeasonAge=age;S.retireDeferredUntil=age+1;playLightSeason("");addLog(age,"引退を表明","来シーズンを最後に引退すると表明した。残された時間の重みが、プレーの集中力を研ぎ澄ます。","key");}},
-      {label:"出場機会のある下部クラブへ移って現役を延ばす："+extEntry.country+"／"+extEntry.league+"（"+extEntry.division+"・レベル"+extEntry.level+"）／"+extClub,hint:"公式戦出場+12。年俸は下がるが現役を延ばし、次に考えるのは4年後",apply:function(){var alreadySeason=seasonRecordedFor(age);if(!alreadySeason){S.apps+=12;S.earnings+=Math.round(S.salary*0.55);}var slExt=simSeasonLine(alreadySeason?0:12);S.club=extClub;S.clubs.push(extClub);S.leagueDetail=leagueLabel(extEntry.country,extEntry.league,extEntry.division,extEntry.level);S.topLeague=false;S.salary=Math.min(Math.round(S.salary), Math.max(Math.round(S.salary*0.55), salaryFloorForLevel(extEntry.level)));if(!alreadySeason)recordSeason({age:age, club:extClub, apps:12, goals:slExt.goals, assists:slExt.assists, caps:0, title:"", note:""});S.extendUntil=age+4;S.retireDeferredUntil=age+4;S.finalSeason=false;addLog(age,"下部の舞台で現役を延ばす",extClub+"（"+leagueLabel(extEntry.country,extEntry.league,extEntry.division,extEntry.level)+"）へ移籍した。舞台は下がっても、試合に出続ける喜びは変わらない。");}},
+      {label:"出場機会のある下部クラブへ移って現役を延ばす："+extEntry.country+"／"+extEntry.league+"（"+extEntry.division+"・レベル"+extEntry.level+"）／"+extClub,hint:"公式戦出場+12。年俸は下がるが現役を延ばし、次に考えるのは4年後",apply:function(){var alreadySeason=seasonRecordedFor(age);if(!alreadySeason){S.apps+=12;S.earnings+=Math.round(S.salary*0.55);}var slExt=simSeasonLine(alreadySeason?0:12);S.club=extClub;S.clubs.push(extClub);S.leagueDetail=leagueLabel(extEntry.country,extEntry.league,extEntry.division,extEntry.level);S.topLeague=false;S.salary=Math.max(jLeagueMinSalary(extEntry.country,extEntry.league), Math.min(Math.round(S.salary), Math.max(Math.round(S.salary*0.55), salaryFloorForLevel(extEntry.level,extEntry.country,extEntry.league))));if(!alreadySeason)recordSeason({age:age, club:extClub, apps:12, goals:slExt.goals, assists:slExt.assists, caps:0, title:"", note:""});S.extendUntil=age+4;S.retireDeferredUntil=age+4;S.finalSeason=false;addLog(age,"下部の舞台で現役を延ばす",extClub+"（"+leagueLabel(extEntry.country,extEntry.league,extEntry.division,extEntry.level)+"）へ移籍した。舞台は下がっても、試合に出続ける喜びは変わらない。");}},
       {label:"ここで引退する",hint:"このシーズンで現役を終える",apply:function(){addLog(age,"引退を決断","自分で辞め時を決めた。悔いなくスパイクを脱ぐ準備ができた。");retire();}}
     ]);
 }
@@ -1538,7 +1567,7 @@ function choiceVeteranContract(){
         S.club=downClub; if(S.clubs.indexOf(downClub)<0) S.clubs.push(downClub);
         S.leagueDetail=leagueLabel(downEntry.country,downEntry.league,downEntry.division,downEntry.level);
         S.topLeague=false;
-        S.salary=Math.min(Math.round(S.salary*0.7), salaryForLevel(downEntry.level));
+        S.salary=Math.max(jLeagueMinSalary(downEntry.country,downEntry.league), Math.min(Math.round(S.salary*0.7), salaryForLevel(downEntry.level,downEntry.country,downEntry.league)));
         S.retireDeferredUntil=age+4; S.extendUntil=age+4; S.finalSeason=false;
         playLightSeason("");
         addLog(age,"舞台を下げて現役続行",downClub+"（"+leagueLabel(downEntry.country,downEntry.league,downEntry.division,downEntry.level)+"）へ移籍した。舞台は下がっても、ピッチに立ち続ける道はまだ残っている。");
@@ -1749,7 +1778,7 @@ function stepYear(afterChoice){
     else if(S.inAcademy||S.inClub){
       var clubProBonus=S.bonusPro; S.bonusPro=0;
       if(evalGate("下部リーグ・トライアン審査", S.tech*0.38 + S.talent*0.4 + S.scout*0.22 + clubProBonus, 70, "エリートコースを外れても、試合の積み重ねと注目度が基準を超えれば契約はある")){
-        S.isPro=true; prosMade++; updateSession(); S.stage=4; var bc=domesticPicks(c,1,1)[0]; S.club=bc; S.clubs.push(bc); S.salary=rnd(100,600)*(isW()? .35 : 1); S.peak="国内リーグ"; S.leagueDetail=leagueLabel(c.n,domesticTiers(c)[1].league,"2部",domesticTiers(c)[1].level); addLog(age,"下部リーグでプロに","積み上げた実力と注目度が基準に達し、"+bc+"（国内2部）と契約。遅咲きのプロ生活が始まった。","good key");
+        S.isPro=true; prosMade++; updateSession(); S.stage=4; var bc=domesticPicks(c,1,1)[0]; S.club=bc; S.clubs.push(bc); S.salary=Math.max(rnd(100,600)*(isW()? .35 : 1), jLeagueMinSalary(c.n,domesticTiers(c)[1].league)); S.peak="国内リーグ"; S.leagueDetail=leagueLabel(c.n,domesticTiers(c)[1].league,"2部",domesticTiers(c)[1].level); addLog(age,"下部リーグでプロに","積み上げた実力と注目度が基準に達し、"+bc+"（国内2部）と契約。遅咲きのプロ生活が始まった。","good key");
       }
       else { bumpFail("pro"); addLog(age,"トライアンでも契約に届かず","セレクションやトライアルを受けるが契約には至らない。このまま自動で流れる時期ではない。次を自分で選ぶ。","bad"); choiceAfterProFail(false); renderProfile(); return; }
     }
@@ -1796,8 +1825,10 @@ function proSeason(){
   var age=S.age;
   var sClub=S.club, sCaps=0, sTitle="";
   /* 年俸の下限: 所属リーグの水準に見合う最低ラインを下回っていたら、契約更改でその水準まで引き上げる（トップリーグで数百万円のままにならないように） */
+  var sJMin=currentJLeagueMin();
   var sFloor=salaryFloorForLevel(currentLeagueLevel());
-  if(S.salary>0 && S.salary<sFloor) S.salary=Math.round(sFloor*rnd(.95,1.2));
+  if(sJMin>sFloor) sFloor=sJMin; /* J1・J2・J3では実在の最低年俸が下限になる */
+  if(S.salary>0 && S.salary<sFloor) S.salary=Math.round(Math.max(sFloor*rnd(.95,1.2), sJMin));
   var sSalary=Math.round(S.salary); /* このシーズンの年俸（シーズン終わりの更改前） */
   var injP=clamp(21 - S.phys*0.13 + (age>32?(age-32)*0.55:0) + (S.focus==="training"?4:S.focus==="rest"?-4:0), 5, 38);
   if(chance(injP)){ /* 怪我: 体力の蓄積と重点（休養）でリスクが下がる。治し方は自動で決めず、必ず選ぶ */
@@ -1878,6 +1909,7 @@ function proSeason(){
   var sn=seasonNotes[age % seasonNotes.length]; addLog(age,sn[0],sn[1]);
   /* 年俸の推移 */
   S.salary*= rnd(.95,1.18) * (age>50? .72 : age>45? .8 : age>40? .85 : age>35? .9 : age>31? .95 : 1);
+  if(sJMin>0 && S.salary>0 && S.salary<sJMin) S.salary=sJMin; /* 減額後もJリーグ最低年俸は下回らない */
   /* シーズン別成績として、この1年を記録する */
   recordSeason({age:age, club:sClub, apps:apps, goals:goals, assists:assists, caps:sCaps, title:sTitle, note:"", salary:sSalary});
 }
